@@ -1,0 +1,124 @@
+CloneRoadNet — 導入 RoadNet Studio 匯出檔到 UE5.6
+=================================================
+
+一、路面與標線（*.surface.ue5.json）
+-----------------------------------
+Actor：RoadNetSurfaceImporter（放在世界原點）
+  1. Load Json              預覽所有多邊形與標線
+  2. Create Editable Pieces 產生可拖曳頂點的路面 / 標線
+  3. Export Json            把修改寫回 json（覆寫原檔前會先備份 .bak）
+  4. Finalize To StaticMesh 烘成 StaticMesh + StaticMeshActor
+
+預設材質放在 Plugin 的 Content：
+  /CloneRoadNet/Materials/Road/Asphalt1_Road          Road、Junction
+  /CloneRoadNet/Materials/Sidewalk/Sidewalk_Green     Sidewalk、斑馬線綠底
+  （貼圖來自 CARLA，CC-BY 授權，對外散佈時要註明出處）
+舊的 Importer 若沒有新的預設值，按 Reset Categories To Defaults。
+
+
+二、行車（*.drive.ue5.json）
+---------------------------
+Actor：RoadNetTrafficManager（和 Importer 放在同一個位置，也就是世界原點）
+  1. Drive Json File 選 *.drive.ue5.json，按 Load Json
+     → 資料會存在關卡裡，視窗會畫出 waypoint：
+       藍色 = 車道、紫色 = 路口轉向（每個 waypoint 都有一個點）、綠點 = 入口、紅點 = 出口
+  2. 按 Play
+     → 一開始 NumVehicles 台車（預設 5）隨機散在路網上
+     → 車開到出口（紅點）就刪除，再從空著的入口（綠點）補一台
+     → 路口號誌依固定週期切換，畫在停止線上（綠 / 黃 / 紅）
+  3. 微調 waypoint（可選）
+     → 按 Create Editable Waypoints：每條車道 / 路口轉向各產生一個 RoadNetDrivePath
+       （Outliner：RoadNet → RoadNetDrive_<Project> → Lanes / Turns）
+     → 可編輯的 path 是白線加白點（路口轉向是淺灰），浮在藍 / 紫線上方 60 cm，永遠顯示在最上層
+     → 在視窗拖曳 spline 的點。只能移動，新增或刪除的點會被還原；高度固定為 json 的 Z
+     → 資料會即時更新，按 Play 就是新的位置。Pending Edits 顯示已移動的點數
+     → 按 Export Json 寫回（location、yaw、s_cm、lanes[].length_cm）。
+       Export Json File 留空代表覆寫原檔，覆寫前會先備份 .bak
+     → 重新 Load Json 會刪掉可編輯的 path，並捨棄還沒 Export 的修改
+
+車流量（Traffic）：
+  - NumVehicles      固定車數（Use Time Of Day 關閉時使用）
+  - Entries          每個入口的生成權重（Load Json 時自動列出，0 = 不從這裡進來）
+  - Use Time Of Day  打開後依模擬時鐘使用 Vehicles Per Hour（0 到 23 點，整點之間內插）
+      Start Hour  開始時間（8.5 = 08:30）
+      Time Scale  模擬時間倍率（60 = 現實 1 秒等於模擬 1 分鐘，車子本身仍以真實速度行駛）
+    Clock / Target Vehicles 在 Play 時顯示目前的時間和目標車數
+  - 車數比目標多時不會刪車，等車從出口離開
+
+車子的行為（第一版）：
+  - 運動學移動：沿 waypoint 走，不用物理
+  - 分岔點隨機選直行、左轉或右轉
+  - 照 waypoint 的速限開，轉彎前會先減速
+  - IDM 跟車：和前車保持 MinGap + TimeHeadway 的距離
+  - 紅燈停；黃燈時，如果需要超過 MaxDeceleration 才停得住就直接通過
+  - 車頭過停止線之前都會一直看燈號（就算已經預約路口），燈號轉紅就放掉預約停下來
+  - 路口：最前面那台車在停止線前預約自己的轉向，
+          有衝突的轉向（交叉或匯入同一條車道）被別台車佔用時就先等（State = Junction）
+          整台車離開轉向一個車長後才釋放預約
+  - 讓行（State = Yield）：衝突方向有優先權較高的車在 YieldTime 秒內會到路口，就先讓
+      號誌路口：G（綠燈）優先於 g（綠燈但要讓行，例如允許左轉）
+      無號誌路口：直行 > 右轉 > 左轉（轉彎車讓直行車，左轉讓右轉）
+  - 出口塞住（State = Blocked）：路口出口的第一個車長內有停住或很慢的車，就不進路口
+  - 已經越過停止線卻還不能走時（例如衝突），會以最大減速度停下，不會硬闖
+  - 停住超過 StuckTimeout 秒的車會被刪除（避免卡死）
+  - Tag：RoadNet、RoadNet_<Project>、Vehicle（之後給 Seg 分類使用）
+
+控制架構（混合式）：
+  - TrafficManager 是「世界」：生成和刪除車、選路線、號誌時間、找前車、管理路口預約
+  - 每台車有自己的「駕駛者」（RoadNetDriver），負責判斷要加速還是煞車、要不要預約路口
+  - 每一幀的流程：
+      1. Manager 替每台車整理感知資料（Perception）：
+         車速、前方速限、前車距離和車速、下一個路口的燈號、到停止線的距離、
+         是否排第一、路口是否被佔用、要讓的車幾秒後到、出口剩多少空間
+      2. 駕駛者讀取感知資料，回傳加速度、State、要預約或放掉路口
+      3. Manager 套用預約，並移動車子
+  - Driving 分類的 Drivers 是駕駛者的種類清單，每台新車依 Weight 複製其中一種
+      預設只有一個 Default Driver（守規矩的駕駛者）
+      Speed Factor、Max Acceleration、Comfort / Max Deceleration、Min Gap、Time Headway、
+      Yield Time、Reserve Distance 都放在 Default Driver 裡面
+      想要一部分車開比較兇：再加一個 Default Driver，調整參數和 Weight
+  - Play 時點選車子，可以在 Details 看到：
+      Driver：這台車自己的駕駛者，參數可以即時修改，只影響這一台
+      Perception：這一幀它看到的資料
+  - 自訂駕駛者：用 C++ 或 Blueprint 繼承 RoadNetDriver，覆寫 Drive
+      Blueprint 可以呼叫 Vehicle 的 SetDriver，在執行中把某一台車換成別的駕駛者
+      （之後的違規車、CarSim 或外部控制的主角車，都從這裡接進來）
+
+車的模型（Vehicle）：
+  - Vehicle Types：車型清單，每台新車依 Weight 隨機挑一種
+      預設 11 台 CARLA 車（Tesla、Prius、Audi A2、Citroen C3、Mini、Micra、Lincoln、BMW、Mercedes、Leon、e-tron）
+      車頭朝 +X；位置、高度或方向不對時，調整該車型的 MeshOffset
+  - Paint Colors：車身顏色（重複放同一個顏色代表比較常見），車型的 bRandomColor 打開才會換色
+      換色的材質槽：材質名稱包含 Paint Slot Keywords（Exterior、BodyW）
+      設定的參數：Paint Parameter Names（Base Color、BaseColor、Color、Tint）
+  - Reset Vehicle Defaults：還原預設車型和顏色
+  - 輪子：SkeletalMesh 名稱包含 wheel 的骨頭會依車速轉動，名稱包含 front 的會依轉彎角度轉向
+      （顯示用 PoseableMesh，碰撞用依模型大小產生的 Box，只擋射線，不模擬物理）
+  - 跟車距離使用每台車自己的模型長度
+
+
+三、功能清單（[x] = 已完成，[ ] = 之後要做）
+-----------------------------
+行車：
+  [ ] 換車道（waypoint 的 left / right、lane_change），包含超車、為了轉彎先切到正確車道
+  [ ] 物理車：之後接 CarSim（行為邏輯和「車怎麼動」要保持分開，只替換移動那一層）
+  [x] 輪子轉動、轉向輪擺動（PoseableMesh 直接轉骨頭，不需要 Anim BP）
+  [ ] 車燈：煞車燈、方向燈
+  [x] 多種車型隨機（車型清單、顏色隨機）
+  [x] 依時段調整車流量（尖峰 / 離峰），每個入口設定生成機率
+  [x] 讓行：號誌 G > g；無號誌 直行 > 右轉 > 左轉
+  [ ] 更完整的路權（priority junction 的主、次幹道，需要 drive.json 提供道路等級）
+  [x] 路口出口車道塞住時不進路口（避免卡在路口中間）
+  [ ] 紅綠燈模型，以及燈號和模型同步
+  [x] 在 UE 裡微調 waypoint，再寫回 drive.json（只能移動，不能新增或刪除）
+  [ ] 指定路線或錄製軌跡（給資料集的重播使用）
+  [ ] 行人與斑馬線互動
+  [x] 混合式控制：Manager 是世界，每台車有自己的駕駛者（RoadNetDriver），可以抽換
+  [ ] 危險場景：違規駕駛者（闖紅燈機率、跟車距離、超速），以及行人違規穿越
+
+分割 / 資料集：
+  [ ] 自訂的 CloneSegCapture（依 Tag 分類，其中包含 Vehicle）
+
+路面 / 標線：
+  [ ] Details 分類只顯示一次（RoadNet|X 會重複出現）
+  [ ] 其他小細節的調整

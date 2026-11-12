@@ -1,0 +1,27 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0.0",
+	"FriendlyName": "CloneRoadNet",
+	"Description": "Import RoadNet Studio exports (*.surface.ue5.json) into UE5: preview every surface polygon live, then bake one StaticMesh + StaticMeshActor per polygon, grouped by category (Road / Junction / Pavement / Sidewalk / Park / House).",
+	"Category": "Editor",
+	"CreatedBy": "KopherBit",
+	"CreatedByURL": "https://www.kopherbit.com",
+	"CanContainContent": true,
+	"IsBetaVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "CloneRoadNet",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [ "Win64", "Linux" ]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "ProceduralMeshComponent",
+			"Enabled": true
+		}
+	]
+}
