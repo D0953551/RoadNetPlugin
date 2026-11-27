@@ -11,6 +11,16 @@ namespace
 	const FName KindCrosswalk = TEXT("crosswalk");
 	const FName KindGrid = TEXT("grid");
 	const FName KindDash = TEXT("white_dash");
+	const FName KindParking = TEXT("parking_car");
+
+	/* Dashed kinds: every box is one dash; dashes of the same kind are chained into one dashed line. */
+	bool IsDashKind(FName Kind)
+	{
+		return Kind == KindDash || Kind == TEXT("lane") || Kind == TEXT("yellow_dash");
+	}
+
+	/* Paint width of an outline marking (parking space frame), cm. */
+	constexpr double OutlineWidth = 10.0;
 
 	/* Points closer than this (cm) are merged. */
 	constexpr double WeldDistance = 0.1;
@@ -405,6 +415,7 @@ namespace
 	struct FDash
 	{
 		FString Id;
+		FName Kind;
 		TArray<FVec2> Centre;
 		double Width = 10.0;
 		FName Color;
@@ -427,7 +438,7 @@ namespace
 			double BestAlong = ChainMaxGap;
 			for (int32 j = 0; j < Dashes.Num(); ++j)
 			{
-				if (Used[j]) continue;
+				if (Used[j] || Dashes[j].Kind != Last.Kind) continue;
 				for (const bool bReversed : { false, true })
 				{
 					const FDash& D = Dashes[j];
@@ -498,7 +509,7 @@ namespace
 
 			const FDash& First = Dashes[Chain[0]];
 			Shape.Id = First.Id;
-			Shape.Kind = KindDash;
+			Shape.Kind = First.Kind;
 			Shape.Color = First.Color;
 			Shape.JsonZ = First.Z;
 			Shape.Shape = ERoadNetMarkingShape::Line;
@@ -539,7 +550,8 @@ void RoadNetMarkingBuilder::MakeShapes(const TArray<FRoadNetMarkingData>& Markin
 				UE_LOG(LogRoadNet, Warning, TEXT("Marking '%s' (%s) has %d boxes — only the first is used."), *M.Id, *M.Kind.ToString(), M.Boxes.Num());
 			}
 			Shape.Shape = (M.Kind == KindCrosswalk) ? ERoadNetMarkingShape::Crosswalk
-				: (M.Kind == KindGrid) ? ERoadNetMarkingShape::Grid : ERoadNetMarkingShape::Fill;
+				: (M.Kind == KindGrid) ? ERoadNetMarkingShape::Grid
+				: (M.Kind == KindParking) ? ERoadNetMarkingShape::Outline : ERoadNetMarkingShape::Fill;
 			Shape.Points = Box0.Points;
 
 			/* Axis: first edge (grid) / longer of the first two edges (crosswalk: stripes repeat across the road). */
@@ -559,7 +571,7 @@ void RoadNetMarkingBuilder::MakeShapes(const TArray<FRoadNetMarkingData>& Markin
 		}
 
 		/* Dash segments: collected and chained into dashed lines below. */
-		if (M.Kind == KindDash)
+		if (IsDashKind(M.Kind))
 		{
 			for (const FRoadNetMarkingBox& Box : M.Boxes)
 			{
@@ -567,6 +579,7 @@ void RoadNetMarkingBuilder::MakeShapes(const TArray<FRoadNetMarkingData>& Markin
 				double Width = 0.0;
 				if (!RibbonCentre(Box, D.Centre, Width) || PolylineLength(D.Centre) < WeldDistance) continue;
 				D.Id = M.Id;
+				D.Kind = M.Kind;
 				D.Width = (M.WidthCm > 0.0f) ? M.WidthCm : Width;
 				D.Color = M.Color;
 				D.Z = Shape.JsonZ;
@@ -641,6 +654,21 @@ bool RoadNetMarkingBuilder::BuildShape(const FRoadNetMarkingShape& Shape, float 
 	case ERoadNetMarkingShape::Fill:
 		bOk = FillPolygon(CleanPoints(Shape.Points, true), PaintZ, PaintColor, OutPaint);
 		break;
+	case ERoadNetMarkingShape::Outline:
+	{
+		/* The outline as one closed solid line. */
+		FRoadNetMarkingShape Frame = Shape;
+		Frame.Shape = ERoadNetMarkingShape::Line;
+		Frame.Points = To3(CleanPoints(Shape.Points, true));
+		if (Frame.Points.Num() >= 3) Frame.Points.Add(Frame.Points[0]);
+		Frame.Line = FRoadNetLineSetting();
+		Frame.Line.Width = OutlineWidth;
+		TArray<FRoadNetMarkingBox> Boxes;
+		LineBoxes(Frame, PaintZ, Boxes);
+		for (const FRoadNetMarkingBox& Box : Boxes) BuildRibbonMesh(Box, PaintZ, PaintColor, OutPaint);
+		bOk = !OutPaint.IsEmpty();
+		break;
+	}
 	}
 	if (OutDroppedStripes != nullptr) *OutDroppedStripes = Dropped;
 	return bOk;
@@ -689,6 +717,12 @@ FName RoadNetMarkingBuilder::SegClassForKind(FName Kind)
 {
 	static const TMap<FName, FName> Map = {
 		{ TEXT("white_dash"),    TEXT("LaneLineDashed") },
+		{ TEXT("lane"),          TEXT("LaneLineDashed") },
+		{ TEXT("yellow_dash"),   TEXT("YellowLineDashed") },
+		{ TEXT("double_white"),  TEXT("DoubleWhiteLine") },
+		{ TEXT("edge"),          TEXT("EdgeLine") },
+		{ TEXT("moto_line"),     TEXT("MotoLaneLine") },
+		{ TEXT("parking_car"),   TEXT("ParkingSpace") },
 		{ TEXT("white_solid"),   TEXT("LaneLineSolid") },
 		{ TEXT("yellow_solid"),  TEXT("YellowLineSolid") },
 		{ TEXT("double_yellow"), TEXT("DoubleYellowLine") },

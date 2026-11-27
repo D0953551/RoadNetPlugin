@@ -74,11 +74,11 @@ struct FRoadNetMarkingData
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
 	FString Id;
 
-	/** white_dash, white_solid, double_yellow, stop, crosswalk, grid, ... */
+	/** white_dash, lane, white_solid, double_yellow, double_white, edge, moto_line, stop, crosswalk, grid, parking_car, ... */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
 	FName Kind;
 
-	/** Paint colour name (key into the export's marking_colors): white, yellow, red. */
+	/** Paint colour name (key into the marking file's colors): white, yellow, red. */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
 	FName Color;
 
@@ -177,6 +177,8 @@ enum class ERoadNetMarkingShape : uint8
 	Grid,
 	/** Outline filled with paint (anything else). */
 	Fill,
+	/** Outline painted as a closed line (parking spaces). */
+	Outline,
 };
 
 /** Cross-hatch (網狀線) pattern: a frame plus two sets of 45° lines, clipped to the box. */
@@ -244,7 +246,7 @@ struct FRoadNetMarkingShape
 	FRoadNetGridSetting Grid;
 };
 
-/** Everything read from a *.surface.ue5.json file. */
+/** Everything read from the base (*.base.ue5.json) and marking (*.marking.ue5.json) layers. */
 USTRUCT(BlueprintType)
 struct FRoadNetSurfaceData
 {
@@ -254,9 +256,13 @@ struct FRoadNetSurfaceData
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
 	FString Project;
 
-	/** Absolute path of the file this was read from (Export Json writes back to it by default). */
+	/** Absolute path of the base file (Export Json writes the polygons back to it). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
 	FString SourceFile;
+
+	/** Absolute path of the marking file (Export Json writes the markings back to it). Empty = no markings loaded. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
+	FString MarkingSourceFile;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
 	TArray<FRoadNetSurfaceLabel> Labels;
@@ -264,7 +270,7 @@ struct FRoadNetSurfaceData
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
 	TArray<FRoadNetSurfacePolygon> Polygons;
 
-	/** marking_colors: paint colour name → colour (sRGB). */
+	/** colors: paint colour name → colour (sRGB). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "RoadNet")
 	TMap<FName, FColor> MarkingColors;
 

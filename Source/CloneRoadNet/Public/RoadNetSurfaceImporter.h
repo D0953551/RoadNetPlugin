@@ -17,13 +17,15 @@ class ARoadNetMarking;
 struct FRoadNetMeshData;
 
 /**
- * Editor-only importer for RoadNet Studio surface exports (*.surface.ue5.json).
+ * Editor-only importer for the RoadNet Studio v2 base layer (*.base.ue5.json: roads, junctions, walkways, zones) and
+ * marking layer (*.marking.ue5.json).
  *
  * 1. Load Json              → every polygon is previewed live, coloured with the label colour from the export.
  * 2. Create Editable Pieces → one RoadNetSurfacePiece per polygon under  RoadNet_<Project> → <Category>.
  *                             Reshape outlines in the viewport (drag / Alt+drag duplicate); shared vertices move together.
  *                             With bImportMarkings, one RoadNetMarking per marking under RoadNet_<Project> → Marking → <kind>.
- * 3. Export Json            → write the edited outlines back into the json (new points get new RoadNet ids).
+ * 3. Export Json            → write the edited outlines back into the base / marking json (new points get new RoadNet
+ *                             ids; a .bak copy is made first).
  * 4. Finalize To StaticMesh → each piece becomes a StaticMesh asset (/Game/RoadNet/<Project>/<Category>/SM_...) and a
  *                             plain StaticMeshActor in the same place. Per-label MI_ materials are created once and then
  *                             left alone, so materials you assign to them survive re-imports.
@@ -43,11 +45,15 @@ public:
 	// Source
 	// ---------------------------------------------------------------------
 
-	/** RoadNet Studio surface export (*.surface.ue5.json). */
+	/** RoadNet Studio base layer (*.base.ue5.json, format version 2). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RoadNet|Source", meta = (FilePathFilter = "json"))
-	FFilePath SurfaceJsonFile;
+	FFilePath BaseJsonFile;
 
-	/** (Re)read SurfaceJsonFile and rebuild the preview. */
+	/** Marking layer (*.marking.ue5.json). Empty = <project>.marking.ue5.json next to the base file. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RoadNet|Source", meta = (FilePathFilter = "json"))
+	FFilePath MarkingJsonFile;
+
+	/** (Re)read the base and marking files and rebuild the preview. */
 	UFUNCTION(CallInEditor, BlueprintCallable, Category = "RoadNet|Source")
 	void LoadJson();
 
@@ -121,12 +127,9 @@ public:
 	UFUNCTION(CallInEditor, BlueprintCallable, Category = "RoadNet|Output")
 	void CreateEditablePieces();
 
-	/** Where Export Json writes. Empty = overwrite the loaded file (a .bak copy is made first). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RoadNet|Output", meta = (FilePathFilter = "json"))
-	FFilePath ExportJsonFile;
-
-	/** Write every piece's outline (points + point_ids) of this project back into the json. Points added in UE get
-	    new ids (p<n>) which are stored on the pieces too, so later exports stay consistent. */
+	/** Write every piece's outline (points + point_ids) back into the base json and every marking into the marking
+	    json (each overwritten after a .bak copy). Points added in UE get new ids (p<n>) which are stored on the
+	    pieces too, so later exports stay consistent. Re-exporting from RoadNet Studio (F7) overwrites these edits. */
 	UFUNCTION(CallInEditor, BlueprintCallable, Category = "RoadNet|Output")
 	void ExportJson();
 
@@ -156,7 +159,7 @@ private:
 	/** Annotation colour of a label (white if the export did not declare it). */
 	FColor LabelColor(FName Label) const;
 
-	/** Paint colour of a marking colour name (marking_colors, with white / yellow / red fallbacks). */
+	/** Paint colour of a marking colour name (colors, with white / yellow / red fallbacks). */
 	FColor MarkingColor(FName ColorName) const;
 
 	UMaterialInterface* GetPreviewMaterial(FName Key, const FColor& Color);

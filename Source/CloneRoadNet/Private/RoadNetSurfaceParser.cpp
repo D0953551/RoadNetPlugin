@@ -11,8 +11,43 @@
 
 namespace
 {
-	const TCHAR* SurfaceFormat = TEXT("roadnet-ue5-surface");
-	constexpr int32 MaxFormatVersion = 1;
+	const TCHAR* BaseFormat = TEXT("roadnet-ue5-base");
+	const TCHAR* MarkingFormat = TEXT("roadnet-ue5-marking");
+	constexpr int32 FormatVersion = 2;
+
+	/* Read FilePath as JSON and check format / format_version (v2 only). */
+	TSharedPtr<FJsonObject> ReadLayer(const FString& FilePath, const TCHAR* ExpectedFormat, FString& OutError)
+	{
+		FString Text;
+		if (!FFileHelper::LoadFileToString(Text, *FilePath))
+		{
+			OutError = FString::Printf(TEXT("Cannot read file '%s'."), *FilePath);
+			return nullptr;
+		}
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
+		if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
+		{
+			OutError = FString::Printf(TEXT("'%s' is not valid JSON."), *FilePath);
+			return nullptr;
+		}
+		FString Format;
+		Root->TryGetStringField(TEXT("format"), Format);
+		if (Format != ExpectedFormat)
+		{
+			OutError = FString::Printf(TEXT("'%s': format is '%s', expected '%s'."), *FilePath, *Format, ExpectedFormat);
+			return nullptr;
+		}
+		int32 Version = 0;
+		Root->TryGetNumberField(TEXT("format_version"), Version);
+		if (Version != FormatVersion)
+		{
+			OutError = FString::Printf(TEXT("'%s': format_version %d — this plugin reads version %d only. Re-export with F7 in RoadNet Studio."),
+				*FilePath, Version, FormatVersion);
+			return nullptr;
+		}
+		return Root;
+	}
 
 	/* Read a [x, y, z] (z optional) array into a vector. */
 	bool ReadPoint(const TSharedPtr<FJsonValue>& Value, FVector& Out)
@@ -225,41 +260,14 @@ namespace
 	}
 }
 
-bool RoadNetSurfaceParser::LoadFromFile(const FString& FilePath, FRoadNetSurfaceData& OutData, FString& OutError)
+bool RoadNetSurfaceParser::LoadBase(const FString& FilePath, FRoadNetSurfaceData& OutData, FString& OutError)
 {
-	OutData = FRoadNetSurfaceData();
-
-	FString Text;
-	if (!FFileHelper::LoadFileToString(Text, *FilePath))
-	{
-		OutError = FString::Printf(TEXT("Cannot read file '%s'."), *FilePath);
-		return false;
-	}
-
-	TSharedPtr<FJsonObject> Root;
-	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
-	if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
-	{
-		OutError = FString::Printf(TEXT("'%s' is not valid JSON."), *FilePath);
-		return false;
-	}
-
-	FString Format;
-	Root->TryGetStringField(TEXT("format"), Format);
-	if (Format != SurfaceFormat)
-	{
-		OutError = FString::Printf(TEXT("Unexpected format '%s' (expected '%s'). Pick the *.surface.ue5.json file."), *Format, SurfaceFormat);
-		return false;
-	}
-
-	int32 Version = 0;
-	Root->TryGetNumberField(TEXT("format_version"), Version);
-	if (Version > MaxFormatVersion)
-	{
-		UE_LOG(LogRoadNet, Warning, TEXT("format_version %d is newer than supported (%d) — importing anyway."), Version, MaxFormatVersion);
-	}
+	const TSharedPtr<FJsonObject> Root = ReadLayer(FilePath, BaseFormat, OutError);
+	if (!Root.IsValid()) return false;
 
 	OutData.SourceFile = FilePath;
+	OutData.Labels.Reset();
+	OutData.Polygons.Reset();
 	if (!Root->TryGetStringField(TEXT("project"), OutData.Project) || OutData.Project.IsEmpty())
 	{
 		OutData.Project = FPaths::GetBaseFilename(FilePath);
@@ -288,9 +296,25 @@ bool RoadNetSurfaceParser::LoadFromFile(const FString& FilePath, FRoadNetSurface
 
 	ReadPolygons(Root, TEXT("reference"), OutData.Polygons);
 	ReadPolygons(Root, TEXT("regions"), OutData.Polygons);
+	if (OutData.Polygons.Num() == 0)
+	{
+		OutError = TEXT("No reference / region polygons found.");
+		return false;
+	}
+	return true;
+}
+
+bool RoadNetSurfaceParser::LoadMarking(const FString& FilePath, FRoadNetSurfaceData& OutData, FString& OutError)
+{
+	const TSharedPtr<FJsonObject> Root = ReadLayer(FilePath, MarkingFormat, OutError);
+	if (!Root.IsValid()) return false;
+
+	OutData.MarkingSourceFile = FilePath;
+	OutData.MarkingColors.Reset();
+	OutData.Markings.Reset();
 
 	const TSharedPtr<FJsonObject>* Colors = nullptr;
-	if (Root->TryGetObjectField(TEXT("marking_colors"), Colors))
+	if (Root->TryGetObjectField(TEXT("colors"), Colors))
 	{
 		for (const TPair<FString, TSharedPtr<FJsonValue>>& Pair : (*Colors)->Values)
 		{
@@ -299,65 +323,78 @@ bool RoadNetSurfaceParser::LoadFromFile(const FString& FilePath, FRoadNetSurface
 		}
 	}
 	ReadMarkings(Root, OutData.Markings);
-
-	if (OutData.Polygons.Num() == 0)
-	{
-		OutError = TEXT("No reference/region polygons found.");
-		return false;
-	}
 	return true;
 }
 
-bool RoadNetSurfaceParser::WriteEdits(const FString& SourceFile, const FString& TargetFile,
-	const TArray<FRoadNetSurfacePolygon>& EditedPolygons, const TArray<FRoadNetMarkingData>& EditedMarkings,
-	const TSet<FString>& RemovedMarkingIds, FString& OutError)
+namespace
 {
-	FString Text;
-	if (!FFileHelper::LoadFileToString(Text, *SourceFile))
+	/* Read SourceFile keeping numbers as text, let Edit change it, save to TargetFile. */
+	bool RewriteJson(const FString& SourceFile, const FString& TargetFile, TFunctionRef<void(const TSharedPtr<FJsonObject>&)> Edit, FString& OutError)
 	{
-		OutError = FString::Printf(TEXT("Cannot read source file '%s'."), *SourceFile);
-		return false;
-	}
+		FString Text;
+		if (!FFileHelper::LoadFileToString(Text, *SourceFile))
+		{
+			OutError = FString::Printf(TEXT("Cannot read source file '%s'."), *SourceFile);
+			return false;
+		}
 
-	/* Keep numbers as their original text so untouched values are written back byte-identical. */
-	TSharedPtr<FJsonObject> Root;
-	const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
-	if (!FJsonSerializer::Deserialize(Reader, Root, FJsonSerializer::EFlags::StoreNumbersAsStrings) || !Root.IsValid())
-	{
-		OutError = FString::Printf(TEXT("'%s' is not valid JSON."), *SourceFile);
-		return false;
-	}
+		/* Keep numbers as their original text so untouched values are written back byte-identical. */
+		TSharedPtr<FJsonObject> Root;
+		const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
+		if (!FJsonSerializer::Deserialize(Reader, Root, FJsonSerializer::EFlags::StoreNumbersAsStrings) || !Root.IsValid())
+		{
+			OutError = FString::Printf(TEXT("'%s' is not valid JSON."), *SourceFile);
+			return false;
+		}
 
+		Edit(Root);
+
+		FString Out;
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Out);
+		if (!FJsonSerializer::Serialize(Root.ToSharedRef(), Writer))
+		{
+			OutError = TEXT("JSON serialization failed.");
+			return false;
+		}
+		if (!FFileHelper::SaveStringToFile(Out, *TargetFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		{
+			OutError = FString::Printf(TEXT("Cannot write '%s'."), *TargetFile);
+			return false;
+		}
+		return true;
+	}
+}
+
+bool RoadNetSurfaceParser::WritePolygonEdits(const FString& SourceFile, const FString& TargetFile,
+	const TArray<FRoadNetSurfacePolygon>& EditedPolygons, FString& OutError)
+{
 	TMap<FString, const FRoadNetSurfacePolygon*> ById;
 	for (const FRoadNetSurfacePolygon& Poly : EditedPolygons) ById.Add(Poly.Id, &Poly);
 
-	const int32 Updated = WriteBack(Root, TEXT("reference"), ById) + WriteBack(Root, TEXT("regions"), ById);
-	if (Updated < ById.Num())
+	return RewriteJson(SourceFile, TargetFile, [&](const TSharedPtr<FJsonObject>& Root)
 	{
-		UE_LOG(LogRoadNet, Warning, TEXT("Export: %d edited polygon(s) have no matching id in '%s' and were not written."),
-			ById.Num() - Updated, *SourceFile);
-	}
+		const int32 Updated = WriteBack(Root, TEXT("reference"), ById) + WriteBack(Root, TEXT("regions"), ById);
+		if (Updated < ById.Num())
+		{
+			UE_LOG(LogRoadNet, Warning, TEXT("Export: %d edited polygon(s) have no matching id in '%s' and were not written."),
+				ById.Num() - Updated, *SourceFile);
+		}
+	}, OutError);
+}
 
-	TMap<FString, const FRoadNetMarkingData*> MarkingsById;
-	for (const FRoadNetMarkingData& M : EditedMarkings) MarkingsById.Add(M.Id, &M);
-	const int32 UpdatedMarkings = WriteBackMarkings(Root, MarkingsById, RemovedMarkingIds);
-	if (UpdatedMarkings < MarkingsById.Num())
-	{
-		UE_LOG(LogRoadNet, Warning, TEXT("Export: %d edited marking(s) have no matching id in '%s' and were not written."),
-			MarkingsById.Num() - UpdatedMarkings, *SourceFile);
-	}
+bool RoadNetSurfaceParser::WriteMarkingEdits(const FString& SourceFile, const FString& TargetFile,
+	const TArray<FRoadNetMarkingData>& EditedMarkings, const TSet<FString>& RemovedMarkingIds, FString& OutError)
+{
+	TMap<FString, const FRoadNetMarkingData*> ById;
+	for (const FRoadNetMarkingData& M : EditedMarkings) ById.Add(M.Id, &M);
 
-	FString Out;
-	const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Out);
-	if (!FJsonSerializer::Serialize(Root.ToSharedRef(), Writer))
+	return RewriteJson(SourceFile, TargetFile, [&](const TSharedPtr<FJsonObject>& Root)
 	{
-		OutError = TEXT("JSON serialization failed.");
-		return false;
-	}
-	if (!FFileHelper::SaveStringToFile(Out, *TargetFile, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-	{
-		OutError = FString::Printf(TEXT("Cannot write '%s'."), *TargetFile);
-		return false;
-	}
-	return true;
+		const int32 Updated = WriteBackMarkings(Root, ById, RemovedMarkingIds);
+		if (Updated < ById.Num())
+		{
+			UE_LOG(LogRoadNet, Warning, TEXT("Export: %d edited marking(s) have no matching id in '%s' and were not written."),
+				ById.Num() - Updated, *SourceFile);
+		}
+	}, OutError);
 }

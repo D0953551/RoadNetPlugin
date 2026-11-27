@@ -60,18 +60,59 @@ namespace
 		return S;
 	}
 
-	/* Default categories (heights in cm). Pavement = raised tiled walkway with curb; Sidewalk = green walkway painted
-	   on the road (tiny lift against z-fighting); House = flat footprint for placing buildings, no collision. */
+	/* Default categories (heights in cm) for the v2 base labels. Pavement = raised tiled walkway with curb;
+	   Sidewalk = green walkway painted on the road (tiny lift against z-fighting); Zone = land-use areas, flat and
+	   coloured with the label colour from the export.
+	   Labels (escaped so the source stays ASCII): Road = 道路面; Pavement += 人行道;
+	   Zone = 住商區, 文教區, 綠地公園, 公共設施, 其他分區, 古蹟. */
 	TArray<FRoadNetCategorySetting> MakeDefaultCategories()
 	{
 		return {
-			MakeCategory(TEXT("Road"),     { TEXT("1Lanes"), TEXT("2Lanes"), TEXT("4Lanes"), TEXT("Bus_Standby") }, TEXT("Road"), 0.0f, false, true, AsphaltMaterialPath),
-			MakeCategory(TEXT("Junction"), { TEXT("Intersection") }, TEXT("Road"),     0.0f,  false, true, AsphaltMaterialPath),
-			MakeCategory(TEXT("Pavement"), { TEXT("Pavement") },     TEXT("Sidewalk"), 15.0f, true,  true),
-			MakeCategory(TEXT("Sidewalk"), { TEXT("Sidewalk") },     TEXT("Sidewalk"), 0.5f,  false, true, GreenPaintMaterialPath),
-			MakeCategory(TEXT("Park"),     { TEXT("Park") },         TEXT("Terrain"),  5.0f,  true,  true),
-			MakeCategory(TEXT("House"),    { TEXT("House") },        nullptr,          2.0f,  true,  false),
+			MakeCategory(TEXT("Road"),     { TEXT("\u9053\u8DEF\u9762") },                  TEXT("Road"),     0.0f,  false, true, AsphaltMaterialPath),
+			MakeCategory(TEXT("Junction"), { TEXT("Intersection") },           TEXT("Road"),     0.0f,  false, true, AsphaltMaterialPath),
+			MakeCategory(TEXT("Pavement"), { TEXT("Pavement"), TEXT("\u4EBA\u884C\u9053") }, TEXT("Sidewalk"), 15.0f, true,  true),
+			MakeCategory(TEXT("Sidewalk"), { TEXT("Sidewalk") },               TEXT("Sidewalk"), 0.5f,  false, true, GreenPaintMaterialPath),
+			MakeCategory(TEXT("Zone"),     { TEXT("\u4F4F\u5546\u5340"), TEXT("\u6587\u6559\u5340"), TEXT("\u7DA0\u5730\u516C\u5712"), TEXT("\u516C\u5171\u8A2D\u65BD"), TEXT("\u5176\u4ED6\u5206\u5340"), TEXT("\u53E4\u8E5F") },
+				TEXT("Terrain"), 0.0f, false, true),
 		};
+	}
+
+	/* ASCII name of a label for asset names (MI_<name>): asset names must stay ASCII. */
+	FString LabelAssetName(FName Label)
+	{
+		static const TMap<FString, FString> Names = {
+			{ TEXT("\u9053\u8DEF\u9762"),   TEXT("Road") },
+			{ TEXT("\u4EBA\u884C\u9053"),   TEXT("Walkway") },
+			{ TEXT("\u4F4F\u5546\u5340"),   TEXT("Zone_Residential") },
+			{ TEXT("\u6587\u6559\u5340"),   TEXT("Zone_Education") },
+			{ TEXT("\u7DA0\u5730\u516C\u5712"), TEXT("Zone_Park") },
+			{ TEXT("\u516C\u5171\u8A2D\u65BD"), TEXT("Zone_Public") },
+			{ TEXT("\u5176\u4ED6\u5206\u5340"), TEXT("Zone_Other") },
+			{ TEXT("\u53E4\u8E5F"),     TEXT("Zone_Heritage") },
+		};
+		const FString S = Label.ToString();
+		if (const FString* Found = Names.Find(S)) return *Found;
+		for (const TCHAR C : S)
+		{
+			if (C > 127)
+			{
+				/* Unknown non-ASCII label: a stable name from its hash. */
+				return FString::Printf(TEXT("Label_%08X"), GetTypeHash(S));
+			}
+		}
+		return S;
+	}
+
+	/* Absolute path of a file property (relative = to the project folder). */
+	FString ResolveFilePath(const FString& Path)
+	{
+		return FPaths::IsRelative(Path) ? FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), Path) : Path;
+	}
+
+	/* Copy File to File.bak. */
+	void BackupFile(const FString& File)
+	{
+		IFileManager::Get().Copy(*(File + TEXT(".bak")), *File, /*Replace*/ true);
 	}
 
 	using RoadNetAssetUtils::SanitizeName;
@@ -203,17 +244,29 @@ TArray<ARoadNetSurfacePiece*> ARoadNetSurfaceImporter::GatherPieces() const
 
 void ARoadNetSurfaceImporter::LoadJson()
 {
-	FString Path = SurfaceJsonFile.FilePath;
-	if (FPaths::IsRelative(Path))
-	{
-		Path = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), Path);
-	}
-
+	const FString BasePath = ResolveFilePath(BaseJsonFile.FilePath);
 	FRoadNetSurfaceData NewData;
 	FString Error;
-	if (!RoadNetSurfaceParser::LoadFromFile(Path, NewData, Error))
+	if (!RoadNetSurfaceParser::LoadBase(BasePath, NewData, Error))
 	{
-		UE_LOG(LogRoadNet, Error, TEXT("[%s] Load Json failed: %s"), *GetName(), *Error);
+		UE_LOG(LogRoadNet, Error, TEXT("[%s] Load Json failed (base): %s"), *GetName(), *Error);
+		return;
+	}
+
+	/* Markings: the given file, else <project>.marking.ue5.json next to the base file. */
+	FString MarkingPath = MarkingJsonFile.FilePath;
+	if (MarkingPath.IsEmpty())
+	{
+		MarkingPath = FPaths::GetPath(BasePath) / (NewData.Project + TEXT(".marking.ue5.json"));
+	}
+	MarkingPath = ResolveFilePath(MarkingPath);
+	if (!FPaths::FileExists(MarkingPath))
+	{
+		UE_LOG(LogRoadNet, Warning, TEXT("[%s] No marking file at '%s' \u2014 loading the base layer only."), *GetName(), *MarkingPath);
+	}
+	else if (!RoadNetSurfaceParser::LoadMarking(MarkingPath, NewData, Error))
+	{
+		UE_LOG(LogRoadNet, Error, TEXT("[%s] Load Json failed (marking): %s"), *GetName(), *Error);
 		return;
 	}
 
@@ -230,7 +283,7 @@ void ARoadNetSurfaceImporter::LoadJson()
 	}
 	for (const FName& L : Unmapped)
 	{
-		UE_LOG(LogRoadNet, Warning, TEXT("[%s] Label '%s' is not in any category — built flat into 'Other'."), *GetName(), *L.ToString());
+		UE_LOG(LogRoadNet, Warning, TEXT("[%s] Label '%s' is not in any category \u2014 built flat into 'Other'."), *GetName(), *L.ToString());
 	}
 
 	UE_LOG(LogRoadNet, Log, TEXT("[%s] Loaded project '%s': %d polygons, %d labels, %d markings."),
@@ -357,7 +410,7 @@ void ARoadNetSurfaceImporter::CreateEditablePieces()
 	if (World == nullptr) return;
 	if (Data.Polygons.Num() == 0)
 	{
-		UE_LOG(LogRoadNet, Warning, TEXT("[%s] Create: nothing loaded — pick SurfaceJsonFile and press Load Json first."), *GetName());
+		UE_LOG(LogRoadNet, Warning, TEXT("[%s] Create: nothing loaded \u2014 pick BaseJsonFile and press Load Json first."), *GetName());
 		return;
 	}
 
@@ -422,12 +475,17 @@ void ARoadNetSurfaceImporter::ExportJson()
 	const TArray<ARoadNetMarking*> MarkingActors = GatherMarkings();
 	if (Pieces.Num() == 0 && MarkingActors.Num() == 0)
 	{
-		UE_LOG(LogRoadNet, Warning, TEXT("[%s] Export: no pieces or markings of '%s' in this level — Create Editable Pieces first."), *GetName(), *Data.Project);
+		UE_LOG(LogRoadNet, Warning, TEXT("[%s] Export: no pieces or markings of '%s' in this level \u2014 Create Editable Pieces first."), *GetName(), *Data.Project);
 		return;
 	}
 	if (Data.SourceFile.IsEmpty() || !FPaths::FileExists(Data.SourceFile))
 	{
-		UE_LOG(LogRoadNet, Error, TEXT("[%s] Export: source json '%s' not found — Load Json again."), *GetName(), *Data.SourceFile);
+		UE_LOG(LogRoadNet, Error, TEXT("[%s] Export: base json '%s' not found \u2014 Load Json again."), *GetName(), *Data.SourceFile);
+		return;
+	}
+	if (MarkingActors.Num() > 0 && (Data.MarkingSourceFile.IsEmpty() || !FPaths::FileExists(Data.MarkingSourceFile)))
+	{
+		UE_LOG(LogRoadNet, Error, TEXT("[%s] Export: marking json '%s' not found \u2014 Load Json again."), *GetName(), *Data.MarkingSourceFile);
 		return;
 	}
 
@@ -458,22 +516,6 @@ void ARoadNetSurfaceImporter::ExportJson()
 		}
 	}
 
-	FString Target = ExportJsonFile.FilePath;
-	if (Target.IsEmpty())
-	{
-		Target = Data.SourceFile;
-	}
-	else if (FPaths::IsRelative(Target))
-	{
-		Target = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), Target);
-	}
-	if (FPaths::IsSamePath(Target, Data.SourceFile))
-	{
-		const FString Backup = Data.SourceFile + TEXT(".bak");
-		IFileManager::Get().Copy(*Backup, *Data.SourceFile, /*Replace*/ true);
-		UE_LOG(LogRoadNet, Log, TEXT("[%s] Export: backup written to %s"), *GetName(), *Backup);
-	}
-
 	/* Markings: regenerate their boxes; the extra ids of a chained dashed line are merged into its first id. */
 	TArray<FRoadNetMarkingData> EditedMarkings;
 	TSet<FString> RemovedMarkingIds;
@@ -489,7 +531,7 @@ void ARoadNetSurfaceImporter::ExportJson()
 		RoadNetMarkingBuilder::ShapeToBoxes(Shape, Shape.JsonZ, M.Boxes);
 		if (M.Boxes.Num() == 0)
 		{
-			UE_LOG(LogRoadNet, Warning, TEXT("[%s] Export: marking '%s' has no usable shape — left unchanged."), *GetName(), *M.Id);
+			UE_LOG(LogRoadNet, Warning, TEXT("[%s] Export: marking '%s' has no usable shape \u2014 left unchanged."), *GetName(), *M.Id);
 			continue;
 		}
 		for (const FString& Id : Shape.SourceIds)
@@ -500,10 +542,23 @@ void ARoadNetSurfaceImporter::ExportJson()
 	}
 
 	FString Error;
-	if (!RoadNetSurfaceParser::WriteEdits(Data.SourceFile, Target, Edited, EditedMarkings, RemovedMarkingIds, Error))
+	if (Edited.Num() > 0)
 	{
-		UE_LOG(LogRoadNet, Error, TEXT("[%s] Export failed: %s"), *GetName(), *Error);
-		return;
+		BackupFile(Data.SourceFile);
+		if (!RoadNetSurfaceParser::WritePolygonEdits(Data.SourceFile, Data.SourceFile, Edited, Error))
+		{
+			UE_LOG(LogRoadNet, Error, TEXT("[%s] Export failed (base): %s"), *GetName(), *Error);
+			return;
+		}
+	}
+	if (EditedMarkings.Num() > 0 || RemovedMarkingIds.Num() > 0)
+	{
+		BackupFile(Data.MarkingSourceFile);
+		if (!RoadNetSurfaceParser::WriteMarkingEdits(Data.MarkingSourceFile, Data.MarkingSourceFile, EditedMarkings, RemovedMarkingIds, Error))
+		{
+			UE_LOG(LogRoadNet, Error, TEXT("[%s] Export failed (marking): %s"), *GetName(), *Error);
+			return;
+		}
 	}
 
 	/* Keep the importer's copy in sync so the preview / a later Create shows the edited shapes. */
@@ -533,11 +588,10 @@ void ARoadNetSurfaceImporter::ExportJson()
 			Actor->SourceIds = { Actor->MarkingId };
 		}
 	}
-	Data.SourceFile = Target;
 	RebuildPreview();
 
-	UE_LOG(LogRoadNet, Log, TEXT("[%s] Exported %d polygon(s) (%d new point id(s)) and %d marking(s) (%d merged away) to %s"),
-		*GetName(), Edited.Num(), NumNewIds, EditedMarkings.Num(), RemovedMarkingIds.Num(), *Target);
+	UE_LOG(LogRoadNet, Log, TEXT("[%s] Exported %d polygon(s) (%d new point id(s)) to %s and %d marking(s) (%d merged away) to %s (.bak copies kept)."),
+		*GetName(), Edited.Num(), NumNewIds, *Data.SourceFile, EditedMarkings.Num(), RemovedMarkingIds.Num(), *Data.MarkingSourceFile);
 }
 
 void ARoadNetSurfaceImporter::FinalizeToStaticMesh()
@@ -565,7 +619,7 @@ void ARoadNetSurfaceImporter::FinalizeToStaticMesh()
 		FRoadNetMeshData MD;
 		if (!RoadNetSurfaceMeshBuilder::BuildPolygon(Poly.Points, Cat.Height, Cat.bWalls, Pivot, Piece->Color, MD))
 		{
-			UE_LOG(LogRoadNet, Warning, TEXT("[%s] Finalize: piece '%s' could not be triangulated — kept as a piece."), *GetName(), *Poly.Id);
+			UE_LOG(LogRoadNet, Warning, TEXT("[%s] Finalize: piece '%s' could not be triangulated \u2014 kept as a piece."), *GetName(), *Poly.Id);
 			++NumFailed;
 			continue;
 		}
@@ -617,7 +671,7 @@ void ARoadNetSurfaceImporter::FinalizeToStaticMesh()
 
 UMaterialInterface* ARoadNetSurfaceImporter::GetOrCreateLabelMaterial(const FString& Folder, FName Label)
 {
-	return GetOrCreateColorMaterial(Folder, SanitizeName(TEXT("MI_") + Label.ToString()), LabelColor(Label));
+	return GetOrCreateColorMaterial(Folder, SanitizeName(TEXT("MI_") + LabelAssetName(Label)), LabelColor(Label));
 }
 
 UMaterialInterface* ARoadNetSurfaceImporter::GetOrCreateColorMaterial(const FString& Folder, const FString& AssetName, const FColor& Color)
@@ -707,7 +761,7 @@ void ARoadNetSurfaceImporter::FinalizeMarkings(int32& NumBaked, int32& NumFailed
 		FRoadNetMeshData Base;
 		if (!RoadNetMarkingBuilder::BuildShape(Shape, Marking->Height, Marking->PaintColor, Marking->BaseColor, Paint, Base))
 		{
-			UE_LOG(LogRoadNet, Warning, TEXT("[%s] Finalize: marking '%s' produced no geometry — kept as is."), *GetName(), *Shape.Id);
+			UE_LOG(LogRoadNet, Warning, TEXT("[%s] Finalize: marking '%s' produced no geometry \u2014 kept as is."), *GetName(), *Shape.Id);
 			++NumFailed;
 			continue;
 		}

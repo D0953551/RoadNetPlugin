@@ -32,7 +32,8 @@ FString RoadNetAssetUtils::SanitizeName(const FString& In)
 	FString Out = In;
 	for (TCHAR& C : Out)
 	{
-		if (!FChar::IsAlnum(C) && C != TEXT('_')) C = TEXT('_');
+		/* ASCII only: asset / package names must not carry CJK or other non-ASCII characters. */
+		if (C > 127 || (!FChar::IsAlnum(C) && C != TEXT('_'))) C = TEXT('_');
 	}
 	return Out;
 }
