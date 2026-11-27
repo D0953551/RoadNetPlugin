@@ -1,9 +1,9 @@
 {
 	"FileVersion": 3,
-	"Version": 1,
-	"VersionName": "1.0.0",
+	"Version": 2,
+	"VersionName": "2.0.0",
 	"FriendlyName": "CloneRoadNet",
-	"Description": "Import RoadNet Studio exports (*.surface.ue5.json) into UE5: preview every surface polygon live, then bake one StaticMesh + StaticMeshActor per polygon, grouped by category (Road / Junction / Pavement / Sidewalk / Park / House).",
+	"Description": "Build a RoadNet Studio v2 export (format version 2: base, marking, building, drive, facility layers) in UE5: road surfaces and markings, LOD1 buildings, waypoint traffic with signals, and traffic lights.",
 	"Category": "Editor",
 	"CreatedBy": "KopherBit",
 	"CreatedByURL": "https://www.kopherbit.com",

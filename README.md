@@ -2,8 +2,12 @@
 
 把 RoadNet Studio 的匯出檔導入 UE5.6：路面、標線、LOD1 建築，以及沿 waypoint 行駛的車流。
 
+**版本 2.0.0**：只讀 RoadNet Studio **格式第 2 版**（F7 匯出的 `<name>.ue5.json` 總表 + base / building / drive / marking / facility 五層）。第 1 版格式（`*.surface.ue5.json`）已不支援，最後能讀 v1 的版本是 commit `72ed51a`。
+
+> 目前正在逐層改成 v2：路基與標線已完成；建物、行車、號誌桿還是 v1 的寫法，改完前可能讀不到 v2 的新欄位。
+
 - [安裝](#安裝)
-- [一、路面與標線](#一路面與標線surfaceue5json)
+- [一、路面與標線](#一路面與標線baseue5json--markingue5json)
 - [二、行車](#二行車driveue5json)
 - [三、建築](#三建築buildingue5json)
 - [四、功能清單](#四功能清單)
@@ -18,15 +22,20 @@
 
 ---
 
-## 一、路面與標線（`*.surface.ue5.json`）
+## 一、路面與標線（`*.base.ue5.json` + `*.marking.ue5.json`）
 
 Actor：**RoadNetSurfaceImporter**（放在世界原點）
+
+- **Base Json File** 選 `*.base.ue5.json`；**Marking Json File** 留空時自動找同一個資料夾的 `<project>.marking.ue5.json`
+- 預設分類：`道路面` → Road、`Intersection` → Junction、`Pavement` / `人行道` → Pavement、`Sidewalk` → Sidewalk、
+  `住商區 / 文教區 / 綠地公園 / 公共設施 / 其他分區 / 古蹟` → Zone（平面，用 Studio 的顏色）
+- 標線：`lane` / `white_dash` 串成虛線，`parking_car` 畫成外框，其餘照線或面畫
 
 | 步驟 | 按鈕 | 作用 |
 |---|---|---|
 | 1 | Load Json | 預覽所有多邊形與標線 |
 | 2 | Create Editable Pieces | 產生可拖曳頂點的路面 / 標線 |
-| 3 | Export Json | 把修改寫回 json（覆寫原檔前會先備份 `.bak`） |
+| 3 | Export Json | 路面寫回 base 檔、標線寫回 marking 檔（覆寫前各備份 `.bak`；Studio 再按 F7 會蓋掉） |
 | 4 | Finalize To StaticMesh | 烘成 StaticMesh + StaticMeshActor |
 
 預設材質放在 Plugin 的 Content：
