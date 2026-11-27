@@ -40,8 +40,25 @@ FVector RoadNetSurfaceMeshBuilder::ComputePivot(const TArray<FVector>& Outline)
 	return FVector(C.X, C.Y, 0.0);
 }
 
+void RoadNetSurfaceMeshBuilder::Append(FRoadNetMeshData& A, const FRoadNetMeshData& B)
+{
+	const int32 Offset = A.Verts.Num();
+	A.Verts.Append(B.Verts);
+	A.Normals.Append(B.Normals);
+	A.UVs.Append(B.UVs);
+	A.Colors.Append(B.Colors);
+	A.Tangents.Append(B.Tangents);
+	for (const int32 T : B.Tris) A.Tris.Add(T + Offset);
+}
+
 bool RoadNetSurfaceMeshBuilder::BuildPolygon(const TArray<FVector>& Outline, float TopZ, bool bWalls, const FVector& Pivot,
 	const FColor& Color, FRoadNetMeshData& Out)
+{
+	return BuildPrism(Outline, 0.0f, TopZ, Pivot, Color, Out, bWalls ? &Out : nullptr);
+}
+
+bool RoadNetSurfaceMeshBuilder::BuildPrism(const TArray<FVector>& Outline, float BaseZ, float TopZ, const FVector& Pivot,
+	const FColor& Color, FRoadNetMeshData& OutTop, FRoadNetMeshData* OutWalls)
 {
 	using namespace UE::Geometry;
 
@@ -79,21 +96,23 @@ bool RoadNetSurfaceMeshBuilder::BuildPolygon(const TArray<FVector>& Outline, flo
 
 	/* TOP face — shared vertices, normal up, map-space metre UVs. */
 	const FVector Up = FVector::UpVector;
-	const int32 TopBase = Out.Verts.Num();
+	const int32 TopBase = OutTop.Verts.Num();
 	for (const FVector2d& V : DVerts)
 	{
-		AddVert(Out, FVector(V.X, V.Y, TopZ) - Pivot, Up, FVector2D(V.X / 100.0, V.Y / 100.0), Color, FVector::ForwardVector);
+		AddVert(OutTop, FVector(V.X, V.Y, TopZ) - Pivot, Up, FVector2D(V.X / 100.0, V.Y / 100.0), Color, FVector::ForwardVector);
 	}
 	for (const FIndex3i& T : Tris2)
 	{
-		AddTri(Out, TopBase + T.A, TopBase + T.B, TopBase + T.C, Up);
+		AddTri(OutTop, TopBase + T.A, TopBase + T.B, TopBase + T.C, Up);
 	}
 
-	/* WALLS — one quad per outline edge from the ground up to TopZ (CCW outline → right side is outward). */
-	if (bWalls && TopZ > KINDA_SMALL_NUMBER)
+	/* WALLS — one quad per outline edge from BaseZ up to TopZ (CCW outline → right side is outward). */
+	if (OutWalls != nullptr && TopZ - BaseZ > KINDA_SMALL_NUMBER)
 	{
+		FRoadNetMeshData& W = *OutWalls;
 		double DistAcc = 0.0;
 		const int32 N = Poly.Num();
+		const double VTop = (TopZ - BaseZ) / 100.0;
 		for (int32 i = 0; i < N; ++i)
 		{
 			const FVector2d& A = Poly[i];
@@ -104,14 +123,13 @@ bool RoadNetSurfaceMeshBuilder::BuildPolygon(const TArray<FVector>& Outline, flo
 			const double SegLen = FVector2d::Distance(A, B);
 			const double U0 = DistAcc / 100.0;
 			const double U1 = (DistAcc + SegLen) / 100.0;
-			const double VTop = TopZ / 100.0;
 
-			const int32 B0 = AddVert(Out, FVector(A.X, A.Y, 0.0) - Pivot, Outward, FVector2D(U0, 0.0), Color, Along);
-			const int32 B1 = AddVert(Out, FVector(B.X, B.Y, 0.0) - Pivot, Outward, FVector2D(U1, 0.0), Color, Along);
-			const int32 T1 = AddVert(Out, FVector(B.X, B.Y, TopZ) - Pivot, Outward, FVector2D(U1, VTop), Color, Along);
-			const int32 T0 = AddVert(Out, FVector(A.X, A.Y, TopZ) - Pivot, Outward, FVector2D(U0, VTop), Color, Along);
-			AddTri(Out, B0, B1, T1, Outward);
-			AddTri(Out, B0, T1, T0, Outward);
+			const int32 B0 = AddVert(W, FVector(A.X, A.Y, BaseZ) - Pivot, Outward, FVector2D(U0, 0.0), Color, Along);
+			const int32 B1 = AddVert(W, FVector(B.X, B.Y, BaseZ) - Pivot, Outward, FVector2D(U1, 0.0), Color, Along);
+			const int32 T1 = AddVert(W, FVector(B.X, B.Y, TopZ) - Pivot, Outward, FVector2D(U1, VTop), Color, Along);
+			const int32 T0 = AddVert(W, FVector(A.X, A.Y, TopZ) - Pivot, Outward, FVector2D(U0, VTop), Color, Along);
+			AddTri(W, B0, B1, T1, Outward);
+			AddTri(W, B0, T1, T0, Outward);
 			DistAcc += SegLen;
 		}
 	}

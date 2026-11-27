@@ -1,11 +1,12 @@
 # CloneRoadNet
 
-把 RoadNet Studio 的匯出檔導入 UE5.6：路面、標線，以及沿 waypoint 行駛的車流。
+把 RoadNet Studio 的匯出檔導入 UE5.6：路面、標線、LOD1 建築，以及沿 waypoint 行駛的車流。
 
 - [安裝](#安裝)
 - [一、路面與標線](#一路面與標線surfaceue5json)
 - [二、行車](#二行車driveue5json)
-- [三、功能清單](#三功能清單)
+- [三、建築](#三建築buildingue5json)
+- [四、功能清單](#四功能清單)
 
 ---
 
@@ -143,6 +144,51 @@ Play / Simulate 時點選車子，可以在 Details 看到：
 Blueprint 可以呼叫 Vehicle 的 `SetDriver`，在執行中把某一台車換成別的駕駛者
 （之後的違規車、CarSim 或外部控制的主角車，都從這裡接進來）。
 
+### 紅綠燈（RoadNetSignalConsole + RoadNetTrafficLight）
+
+燈號只有一個來源：**TrafficManager**（drive.json 的 `signals[]`）。車子和紅綠燈讀的都是它，所以一定同步。
+
+**RoadNetSignalConsole**：匯入 `*.facility.ue5.json` 的號誌桿，並當作號誌控制台（放在世界原點）
+
+1. **Facility Json File** 選 `*.facility.ue5.json`，按 **Load Json**
+   - 讀進每支桿子的位置、朝向、號誌 id、approach 和燈頭數量
+   - Output Log 會列出沒有 approach 的桿子，這些要在生成後手動填 Movement
+2. 先在 TrafficManager 按 Load Json（drive.json），再按 **Generate Traffic Lights**
+   - 每支桿子生成一個 RoadNetTrafficLight，放在 `RoadNet → RoadNet_<Project>_Signals → <號誌>`
+   - 懸臂燈頭朝 json 的 `yaw`；桿子都立在車道右側，懸臂自動垂直伸過最近的車道
+   - 只生成懸臂燈頭，不生成近燈（桿上燈頭）；需要時可以在單支燈的 Details 勾選 `Near Head` 手動加上
+   - 外型用 Generate 分類的設定（桿高 600、懸臂 400、懸臂高 550）
+3. **Control** 是控制台，每個路口一列（Play 或 Simulate 時修改就會立刻生效）：
+
+| Mode | 作用 |
+|---|---|
+| Program | 照 drive.json 的固定週期跑 |
+| HoldPhase | 停在 `Phase` 指定的時相（**Log Signal Phases** 會列出每個時相的燈號） |
+| AllRed | 全部紅燈 |
+| FlashYellow | 閃黃燈；車子當作「綠燈但要讓行」 |
+
+- **Reset All To Program**：所有路口回到 Program
+- Blueprint：Console 的 `SetJunctionMode(Signal, Mode, Phase)`，或 TrafficManager 的 `SetSignalMode`、`GetSignalLight`、`GetSignalMode`
+
+**RoadNetTrafficLight**：通用三燈式紅綠燈，用 UE 內建的基本形狀組成，不需要額外資產
+
+- 懸臂方向是 `Arm Yaw`（相對於 Actor，90 = +Y）；懸臂燈頭的長邊沿著懸臂，燈面朝懸臂兩個法線中較接近 Actor **+X** 的那一個，可以放 1 或 2 組，每盞燈上方各有一片遮陽板
+- 近燈（選用，預設關閉）在桿子上，是直式燈箱，最上方只有一片遮陽板（鴨舌帽）；`Near Head Yaw` 是相對於 Actor 的方向
+- 每個燈頭前後兩面都有燈（顯示相同燈號）
+- 燈序：橫式從觀看者的角度由左到右為紅、黃、綠；直式由上而下為紅、黃、綠
+
+| 欄位 | 說明 |
+|---|---|
+| Source | `Manual` = 用 Long Light / Near Light 手動切換；`Signal` = Play 時跟著 TrafficManager |
+| Long Light / Near Light / Blink | 懸臂燈頭 / 近燈的燈號，以及是否閃爍 |
+| Signal Id / Long Movements / Near Movements | 號誌 id 和每個燈頭代表的 Movement；有多個時取最寬鬆的燈號（G > g > y > r）。Near Movements 留空 = 和懸臂相同 |
+| Log Signal Movements | 在 Output Log 列出所有號誌的 Movement |
+| Pole Height、Arm Length、Arm Height、Long Head Count、Near Head ... | 外型尺寸（cm），手動放置的預設是 600 / 400 / 550，沒有近燈 |
+| Lamp Material | 燈的材質（需要 `Color` 向量參數，接到 Emissive 就會發光）；留空用 BasicShapeMaterial |
+
+Blueprint：`SetLight`、`SetHeadLights`、`GetLight`、事件 `OnLightChanged`。
+Tag：`RoadNet`、`RoadNet_<Project>`、`TrafficLight`、號誌 id、桿子 id。
+
 ### 車的模型（Vehicle）
 
 - **Vehicle Types**：車型清單，每台新車依 Weight 隨機挑一種
@@ -158,7 +204,35 @@ Blueprint 可以呼叫 Vehicle 的 `SetDriver`，在執行中把某一台車換�
 
 ---
 
-## 三、功能清單
+## 三、建築（`*.building.ue5.json`）
+
+Actor：**RoadNetBuildingImporter**（和其他 Importer 一樣放在世界原點）
+
+LOD1 建築：把 footprint 往上擠出 `height_cm`，平屋頂。高度來自 LiDAR，沒有 LiDAR 的用樓層數 × 3 m。
+
+| 步驟 | 按鈕 / 欄位 | 作用 |
+|---|---|---|
+| 1 | Building Json File → **Load Json** | 預覽所有建築，每個群一種顏色 |
+| 2 | **Groups** | 列出所有群（棟數、偏移），取消勾選 `Enabled` 的群不預覽也不生成；**Enable / Disable All Groups** 一次全開或全關 |
+| 3 | **Generate Buildings** | 烘成 StaticMesh + StaticMeshActor（取代之前生成的建築），預覽自動關閉 |
+| - | **Clear Generated Actors** | 刪除這個專案生成的建築 Actor（資產保留） |
+
+| 欄位 | 說明 |
+|---|---|
+| Unit | `Group` = 每個群一個 Mesh（預設）；`Building` = 每棟一個 Mesh，放在群的 Actor 底下 |
+| Height Scale | 高度倍率（1 = 原始高度） |
+| Wall / Roof Material | 牆面 / 屋頂材質；留空就用 `MI_Building_Wall` / `MI_Building_Roof`（依 Wall / Roof Color 產生一次，之後不覆寫） |
+| Collision | 是否產生碰撞（complex as simple） |
+| Output Path | 資產放在 `<Output Path>/<Project>/Building/SM_Building_<群或棟>` |
+
+- Outliner：`RoadNet → RoadNet_<Project>_Building → Building_<群>`
+- Tag：`RoadNet`、`RoadNet_<Project>`、`Building`、群 id（Unit = Building 時再加棟 id）
+- Mesh 名稱以 `SM_Building_` 開頭，給 Seg 依名稱分類
+- 路面 Importer 的 Clear / Create 不會刪到建築
+
+---
+
+## 四、功能清單
 
 ### 行車
 
@@ -171,13 +245,22 @@ Blueprint 可以呼叫 Vehicle 的 `SetDriver`，在執行中把某一台車換�
 - [x] 讓行：號誌 G > g；無號誌 直行 > 右轉 > 左轉
 - [ ] 更完整的路權（priority junction 的主、次幹道，需要 drive.json 提供道路等級）
 - [x] 路口出口車道塞住時不進路口（避免卡在路口中間）
-- [ ] 紅綠燈模型，以及燈號和模型同步
+- [x] 紅綠燈模型（通用三燈式、雙面燈、遮陽板），可手動切換或跟 drive.json 號誌同步
+- [x] 從 facility.json 自動擺放紅綠燈（只生成懸臂燈頭），號誌控制台（Program / HoldPhase / AllRed / FlashYellow）
+- [ ] 行人燈、倒數計時器、箭頭燈、號誌控制箱模型
+- [ ] 沒有 approach 的桿子（P010504009524、P010504010006）補上 Movement
 - [x] 在 UE 裡微調 waypoint，再寫回 drive.json（只能移動，不能新增或刪除）
 - [ ] 指定路線或錄製軌跡（給資料集的重播使用）
 - [ ] 行人與斑馬線互動
 - [x] 混合式控制：Manager 是世界，每台車有自己的駕駛者（RoadNetDriver），可以抽換
 - [ ] 危險場景：違規駕駛者（闖紅燈機率、跟車距離、超速），以及行人違規穿越
 - [ ] 除錯顯示：車頂顯示 State / 燈號、闖紅燈紀錄
+
+### 建築
+
+- [x] LOD1 建築（footprint 擠出高度），以群為單位生成，可選每棟一個 Mesh
+- [ ] 地形高度（目前地面固定 z = 0）
+- [ ] 外牆 / 屋頂貼圖、窗戶（LOD2）
 
 ### 分割 / 資料集
 

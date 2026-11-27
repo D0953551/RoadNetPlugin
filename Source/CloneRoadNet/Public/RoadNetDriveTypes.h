@@ -20,6 +20,20 @@ enum class ERoadNetLight : uint8
 	Green
 };
 
+/** How a signal (junction) is run. */
+UENUM(BlueprintType)
+enum class ERoadNetSignalMode : uint8
+{
+	/** Fixed-time programme of the drive.json. */
+	Program,
+	/** Stay in one phase (HoldPhase index) — set the lights by hand. */
+	HoldPhase,
+	/** Every movement red. */
+	AllRed,
+	/** Lamps flash yellow; cars treat it as green-but-give-way. */
+	FlashYellow
+};
+
 /** One node of the drive graph (waypoints[] of a *.drive.ue5.json; index == id). */
 USTRUCT(BlueprintType)
 struct CLONEROADNET_API FRoadNetWaypoint

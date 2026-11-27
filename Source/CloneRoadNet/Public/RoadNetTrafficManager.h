@@ -203,6 +203,22 @@ public:
 	/** Current light of a turn's movement (Green when the turn is unsignalised). */
 	ERoadNetLight GetTurnLight(int32 TurnIndex) const;
 
+	/** Current light of Movement ("<from edge>><to edge>") of the signal SignalId (signals[].id of the drive.json).
+	    False when the signal is not loaded. Movements the signal does not list are Red. */
+	UFUNCTION(BlueprintCallable, Category = "RoadNet|Signals")
+	bool GetSignalLight(FName SignalId, FName Movement, ERoadNetLight& OutLight) const;
+
+	/** Run signal SignalId in Mode (Phase = the phase index for HoldPhase). Cars and traffic lights follow at once. */
+	UFUNCTION(BlueprintCallable, Category = "RoadNet|Signals")
+	void SetSignalMode(FName SignalId, ERoadNetSignalMode Mode, int32 Phase = 0);
+
+	UFUNCTION(BlueprintCallable, Category = "RoadNet|Signals")
+	ERoadNetSignalMode GetSignalMode(FName SignalId) const;
+
+	/** Simulation time the signals run on (s since Play). */
+	UFUNCTION(BlueprintCallable, Category = "RoadNet|Signals")
+	float GetSimTime() const { return SimTime; }
+
 protected:
 	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void BeginPlay() override;
@@ -212,6 +228,17 @@ protected:
 private:
 	UPROPERTY()
 	FRoadNetDriveData Data;
+
+	/** Signals not run by their programme (set by SetSignalMode). */
+	struct FSignalControl
+	{
+		ERoadNetSignalMode Mode = ERoadNetSignalMode::Program;
+		int32 Phase = 0;
+	};
+	TMap<FName, FSignalControl> SignalControls;
+
+	/** Light of Movement under the signal's current mode. */
+	ERoadNetLight EvalSignal(const FRoadNetSignal& Signal, FName Movement) const;
 
 	UPROPERTY(VisibleAnywhere, Category = "RoadNet|Debug")
 	TObjectPtr<ULineBatchComponent> GraphLines;

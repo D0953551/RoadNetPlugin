@@ -239,7 +239,55 @@ ERoadNetLight ARoadNetTrafficManager::GetTurnLight(int32 TurnIndex) const
 	const FRoadNetTurn& Turn = Data.Turns[TurnIndex];
 	if (Turn.Signal.IsNone()) return ERoadNetLight::Green;
 	const FRoadNetSignal* Signal = Data.FindSignal(Turn.Signal);
-	return Signal ? Signal->GetLight(Turn.Movement, SimTime) : ERoadNetLight::Green;
+	return Signal ? EvalSignal(*Signal, Turn.Movement) : ERoadNetLight::Green;
+}
+
+ERoadNetLight ARoadNetTrafficManager::EvalSignal(const FRoadNetSignal& Signal, FName Movement) const
+{
+	const FSignalControl* Control = SignalControls.Find(Signal.Id);
+	if (Control == nullptr) return Signal.GetLight(Movement, SimTime);
+	switch (Control->Mode)
+	{
+	case ERoadNetSignalMode::HoldPhase:
+		if (Signal.Phases.IsValidIndex(Control->Phase))
+		{
+			const ERoadNetLight* L = Signal.Phases[Control->Phase].Lights.Find(Movement);
+			return L ? *L : ERoadNetLight::Red;
+		}
+		return ERoadNetLight::Red;
+	case ERoadNetSignalMode::AllRed:
+		return ERoadNetLight::Red;
+	case ERoadNetSignalMode::FlashYellow:
+		return ERoadNetLight::GreenYield;
+	default:
+		return Signal.GetLight(Movement, SimTime);
+	}
+}
+
+void ARoadNetTrafficManager::SetSignalMode(FName SignalId, ERoadNetSignalMode Mode, int32 Phase)
+{
+	if (Mode == ERoadNetSignalMode::Program)
+	{
+		SignalControls.Remove(SignalId);
+		return;
+	}
+	FSignalControl& Control = SignalControls.FindOrAdd(SignalId);
+	Control.Mode = Mode;
+	Control.Phase = Phase;
+}
+
+ERoadNetSignalMode ARoadNetTrafficManager::GetSignalMode(FName SignalId) const
+{
+	const FSignalControl* Control = SignalControls.Find(SignalId);
+	return Control ? Control->Mode : ERoadNetSignalMode::Program;
+}
+
+bool ARoadNetTrafficManager::GetSignalLight(FName SignalId, FName Movement, ERoadNetLight& OutLight) const
+{
+	const FRoadNetSignal* Signal = Data.FindSignal(SignalId);
+	if (Signal == nullptr) return false;
+	OutLight = EvalSignal(*Signal, Movement);
+	return true;
 }
 
 // -------------------------------------------------------------------------

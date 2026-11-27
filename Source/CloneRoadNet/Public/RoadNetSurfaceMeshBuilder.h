@@ -29,6 +29,17 @@ namespace RoadNetSurfaceMeshBuilder
 	CLONEROADNET_API bool BuildPolygon(const TArray<FVector>& Outline, float TopZ, bool bWalls, const FVector& Pivot,
 		const FColor& Color, FRoadNetMeshData& Out);
 
+	/**
+	 * Extrude a closed outline into a prism from BaseZ to TopZ (LOD1 building): the top face goes to OutTop, the side
+	 * walls to OutWalls (may be the same buffer as OutTop; null = no walls). Same cleaning, winding and UV rules as
+	 * BuildPolygon; wall UVs run along the outline (U) and up from BaseZ (V), in metres.
+	 */
+	CLONEROADNET_API bool BuildPrism(const TArray<FVector>& Outline, float BaseZ, float TopZ, const FVector& Pivot,
+		const FColor& Color, FRoadNetMeshData& OutTop, FRoadNetMeshData* OutWalls);
+
+	/** Append B to A (same vertex layout). */
+	CLONEROADNET_API void Append(FRoadNetMeshData& A, const FRoadNetMeshData& B);
+
 	/** Pivot used for a baked piece: bounds centre in XY, map plane (Z=0) in Z. */
 	CLONEROADNET_API FVector ComputePivot(const TArray<FVector>& Outline);
 }

@@ -4,6 +4,7 @@
 #include "CloneRoadNetModule.h"
 #include "RoadNetSurfaceParser.h"
 #include "RoadNetSurfaceMeshBuilder.h"
+#include "RoadNetAssetUtils.h"
 #include "RoadNetSurfacePiece.h"
 #include "RoadNetMarking.h"
 #include "RoadNetMarkingBuilder.h"
@@ -37,6 +38,8 @@ namespace
 	const FName ColorParamName = TEXT("Color");
 	const FName RoadNetTag = TEXT("RoadNet");
 	const FName MarkingTag = TEXT("Marking");
+	const FName BuildingTag = TEXT("Building");
+	const FName TrafficLightTag = TEXT("TrafficLight");
 	const FString CrosswalkBaseMaterialName = TEXT("MI_Marking_CrosswalkBase");
 
 	/* Default surface materials (assigned per category; empty categories get generated colour instances). */
@@ -71,16 +74,7 @@ namespace
 		};
 	}
 
-	/* Asset / actor names: keep letters, digits and underscores. */
-	FString SanitizeName(const FString& In)
-	{
-		FString Out = In;
-		for (TCHAR& C : Out)
-		{
-			if (!FChar::IsAlnum(C) && C != TEXT('_')) C = TEXT('_');
-		}
-		return Out;
-	}
+	using RoadNetAssetUtils::SanitizeName;
 
 	/* CloneSegManager classifies by StaticMesh NAME (substring), so the seg class leads the name:
 	   SM_Road_R3, SM_Road_Junction_R1, SM_Sidewalk_Pavement_R39, SM_Terrain_Park_R48, SM_House_R19. */
@@ -104,18 +98,6 @@ namespace
 	UMaterialInterface* LoadCategoryMaterial(const FRoadNetCategorySetting& Cat)
 	{
 		return Cat.Material.IsNull() ? nullptr : Cat.Material.LoadSynchronous();
-	}
-
-	/* Append B to A (same vertex layout). */
-	void AppendMesh(FRoadNetMeshData& A, const FRoadNetMeshData& B)
-	{
-		const int32 Offset = A.Verts.Num();
-		A.Verts.Append(B.Verts);
-		A.Normals.Append(B.Normals);
-		A.UVs.Append(B.UVs);
-		A.Colors.Append(B.Colors);
-		A.Tangents.Append(B.Tangents);
-		for (const int32 T : B.Tris) A.Tris.Add(T + Offset);
 	}
 
 	/* Numeric part of a RoadNet point id ("p123" → 123), or -1. */
@@ -293,8 +275,8 @@ void ARoadNetSurfaceImporter::AddMarkingsToPreview(int32& Section)
 			UE_LOG(LogRoadNet, Warning, TEXT("[%s] Marking '%s' (%s) produced no geometry."), *GetName(), *Shape.Id, *Shape.Kind.ToString());
 			continue;
 		}
-		AppendMesh(PaintByColor.FindOrAdd(Shape.Color), Paint);
-		AppendMesh(Bases, Base);
+		RoadNetSurfaceMeshBuilder::Append(PaintByColor.FindOrAdd(Shape.Color), Paint);
+		RoadNetSurfaceMeshBuilder::Append(Bases, Base);
 	}
 
 	auto AddSection = [this, &Section](const FRoadNetMeshData& MD, UMaterialInterface* Material)
@@ -353,7 +335,9 @@ void ARoadNetSurfaceImporter::ClearGeneratedActors()
 	TArray<AActor*> ToDelete;
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
-		if (*It != this && It->Tags.Contains(RoadNetTag) && It->Tags.Contains(Tag)) ToDelete.Add(*It);
+		/* Buildings and traffic lights belong to their own importers and are cleared by them. */
+		if (*It != this && It->Tags.Contains(RoadNetTag) && It->Tags.Contains(Tag)
+			&& !It->Tags.Contains(BuildingTag) && !It->Tags.Contains(TrafficLightTag)) ToDelete.Add(*It);
 	}
 	for (AActor* A : ToDelete)
 	{
@@ -638,106 +622,13 @@ UMaterialInterface* ARoadNetSurfaceImporter::GetOrCreateLabelMaterial(const FStr
 
 UMaterialInterface* ARoadNetSurfaceImporter::GetOrCreateColorMaterial(const FString& Folder, const FString& AssetName, const FColor& Color)
 {
-	const FString PackageName = Folder / AssetName;
-
-	/* Existing instance (possibly re-parented / textured by the user) is kept as-is. */
-	if (UMaterialInterface* Existing = LoadObject<UMaterialInterface>(nullptr, *(PackageName + TEXT(".") + AssetName), nullptr, LOAD_NoWarn | LOAD_Quiet))
-	{
-		return Existing;
-	}
-
-	UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, BasicShapeMaterialPath);
-	UPackage* Package = CreatePackage(*PackageName);
-	if (Parent == nullptr || Package == nullptr) return Parent;
-
-	UMaterialInstanceConstant* MI = NewObject<UMaterialInstanceConstant>(Package, *AssetName, RF_Public | RF_Standalone | RF_Transactional);
-	MI->SetParentEditorOnly(Parent);
-	MI->SetVectorParameterValueEditorOnly(FMaterialParameterInfo(ColorParamName), FLinearColor(Color));
-	MI->PostEditChange();
-
-	Package->MarkPackageDirty();
-	FAssetRegistryModule::AssetCreated(MI);
-	return MI;
+	return RoadNetAssetUtils::GetOrCreateColorMaterial(Folder, AssetName, Color);
 }
 
 UStaticMesh* ARoadNetSurfaceImporter::BakeMeshAsset(const FString& Folder, const FString& AssetName,
 	const TArray<const FRoadNetMeshData*>& Sections, const TArray<UMaterialInterface*>& Materials, bool bCollision)
 {
-	/* Route the buffers through a throwaway procedural component so the engine's BuildMeshDescription does the
-	   conversion (same path CloneMeshTool's Bake To StaticMesh uses). It makes one polygon group per unique
-	   material, in section order, named after the material — the static material slots must match that. */
-	UProceduralMeshComponent* Temp = NewObject<UProceduralMeshComponent>(GetTransientPackage(), NAME_None, RF_Transient);
-	TArray<UMaterialInterface*> Slots;
-	int32 SectionIndex = 0;
-	for (int32 i = 0; i < Sections.Num(); ++i)
-	{
-		const FRoadNetMeshData* MD = Sections[i];
-		if (MD == nullptr || MD->IsEmpty()) continue;
-		UMaterialInterface* Material = Materials.IsValidIndex(i) ? Materials[i] : nullptr;
-		if (Material == nullptr) Material = UMaterial::GetDefaultMaterial(MD_Surface);
-		Temp->CreateMeshSection(SectionIndex, MD->Verts, MD->Tris, MD->Normals, MD->UVs, MD->Colors, MD->Tangents, false);
-		Temp->SetMaterial(SectionIndex, Material);
-		Slots.AddUnique(Material);
-		++SectionIndex;
-	}
-	FMeshDescription MeshDescription = BuildMeshDescription(Temp);
-	Temp->MarkAsGarbage();
-	if (SectionIndex == 0 || MeshDescription.Polygons().Num() == 0) return nullptr;
-
-	const FString PackageName = Folder / AssetName;
-
-	/* Re-import overwrites the existing asset in place so references stay valid. */
-	UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *(PackageName + TEXT(".") + AssetName), nullptr, LOAD_NoWarn | LOAD_Quiet);
-	const bool bNew = (Mesh == nullptr);
-	if (bNew)
-	{
-		UPackage* Package = CreatePackage(*PackageName);
-		if (Package == nullptr)
-		{
-			UE_LOG(LogRoadNet, Warning, TEXT("[%s] Bake: could not create package %s."), *GetName(), *PackageName);
-			return nullptr;
-		}
-		Mesh = NewObject<UStaticMesh>(Package, *AssetName, RF_Public | RF_Standalone | RF_Transactional);
-		Mesh->InitResources();
-		Mesh->SetLightingGuid();
-	}
-	else
-	{
-		Mesh->Modify();
-	}
-
-	if (Mesh->GetNumSourceModels() == 0) Mesh->AddSourceModel();
-	FStaticMeshSourceModel& SrcModel = Mesh->GetSourceModel(0);
-	SrcModel.BuildSettings.bRecomputeNormals = false;
-	SrcModel.BuildSettings.bRecomputeTangents = false;
-	SrcModel.BuildSettings.bRemoveDegenerates = false;
-	SrcModel.BuildSettings.bGenerateLightmapUVs = true;
-	SrcModel.BuildSettings.SrcLightmapIndex = 0;
-	SrcModel.BuildSettings.DstLightmapIndex = 1;
-
-	Mesh->GetStaticMaterials().Reset();
-	for (UMaterialInterface* Slot : Slots)
-	{
-		Mesh->GetStaticMaterials().Add(FStaticMaterial(Slot, Slot->GetFName(), Slot->GetFName()));
-	}
-	Mesh->CreateMeshDescription(0, MoveTemp(MeshDescription));
-	Mesh->CommitMeshDescription(0);
-
-	/* Ground pieces collide against the exact triangles. */
-	if (bCollision)
-	{
-		Mesh->CreateBodySetup();
-		UBodySetup* BodySetup = Mesh->GetBodySetup();
-		BodySetup->CollisionTraceFlag = CTF_UseComplexAsSimple;
-		BodySetup->bDoubleSidedGeometry = false;
-	}
-
-	Mesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
-	Mesh->Build(/*bSilent*/ true);
-	Mesh->PostEditChange();
-	Mesh->MarkPackageDirty();
-	if (bNew) FAssetRegistryModule::AssetCreated(Mesh);
-	return Mesh;
+	return RoadNetAssetUtils::BakeStaticMesh(Folder, AssetName, Sections, Materials, bCollision);
 }
 
 int32 ARoadNetSurfaceImporter::CreateMarkings(AActor* RootActor)
@@ -864,31 +755,7 @@ void ARoadNetSurfaceImporter::FinalizeMarkings(int32& NumBaked, int32& NumFailed
 
 AActor* ARoadNetSurfaceImporter::SpawnGroupActor(AActor* Parent, const FString& Label, const TArray<FName>& GroupTags)
 {
-	UWorld* World = GetWorld();
-	FActorSpawnParameters Params;
-	Params.ObjectFlags |= RF_Transactional;
-	AActor* Group = World->SpawnActor<AActor>(AActor::StaticClass(), FTransform::Identity, Params);
-	if (Group == nullptr) return nullptr;
-
-	/* Plain AActor has no root — give it one so children can attach and the group can be moved as a whole. */
-	USceneComponent* Root = NewObject<USceneComponent>(Group, TEXT("Root"), RF_Transactional);
-	Root->SetMobility(EComponentMobility::Static);
-	Group->SetRootComponent(Root);
-	Group->AddInstanceComponent(Root);
-	Root->RegisterComponent();
-	Group->SetActorTransform(Parent ? Parent->GetActorTransform() : GetActorTransform());
-
-	Group->SetActorLabel(Label);
-	Group->Tags = GroupTags;
-	if (Parent != nullptr)
-	{
-		Group->AttachToActor(Parent, FAttachmentTransformRules::KeepWorldTransform);
-	}
-	else
-	{
-		Group->SetFolderPath(TEXT("RoadNet"));
-	}
-	return Group;
+	return RoadNetAssetUtils::SpawnGroupActor(GetWorld(), Parent, GetActorTransform(), Label, GroupTags);
 }
 
 #endif
